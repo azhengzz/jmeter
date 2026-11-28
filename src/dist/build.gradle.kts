@@ -109,6 +109,13 @@ dependencies {
     buildDocs("commons-lang:commons-lang")
     buildDocs("org.apache.commons:commons-collections4")
     buildDocs("org.jdom:jdom")
+
+    // JSR223 "js" engine: JDK 15+ removed Nashorn, so ship the standalone engine
+    runtimeOnly("org.openjdk.nashorn:nashorn-core")
+    runtimeOnly("org.ow2.asm:asm-analysis")
+    runtimeOnly("org.ow2.asm:asm-commons")
+    runtimeOnly("org.ow2.asm:asm-tree")
+    runtimeOnly("org.ow2.asm:asm-util")
 }
 
 tasks.clean {
