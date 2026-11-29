@@ -1314,7 +1314,9 @@ public abstract class HTTPSamplerBase extends AbstractSampler
             }
             return res;
         } catch (Exception e) {
-            return errorResult(e, new HTTPSampleResult(0));
+            HTTPSampleResult errRes = new HTTPSampleResult(0);
+            errRes.setSampleLabel(getName());
+            return errorResult(e, errRes);
         }
     }
 
