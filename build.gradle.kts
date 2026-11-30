@@ -17,7 +17,6 @@
 
 import com.github.vlsi.gradle.properties.dsl.lastEditYear
 import com.github.vlsi.gradle.release.RepositoryType
-import org.ajoberstar.grgit.Grgit
 
 plugins {
     id("build-logic.root-build")
@@ -107,14 +106,8 @@ publishedProjects.forEach {project ->
 }
 
 val displayVersion by extra {
-    version.toString() +
-        if (releaseParams.release.get()) {
-            ""
-        } else {
-            // Append 7 characters of Git commit id for snapshot version
-            val grgit: Grgit? by project
-            grgit?.let { " " + it.head().abbreviatedId }
-        }
+    val buildTag = rootProject.extra["jmeter.build.tag"] as? String
+    if (buildTag.isNullOrBlank()) "jmeter".v else "jmeter".v + " " + buildTag
 }
 
 println("Building JMeter $version")

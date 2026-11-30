@@ -20,9 +20,10 @@ plugins {
 }
 
 val lastEditYear: String by rootProject.extra
+val displayVersion: String by rootProject.extra
 
 tasks.withType<ProcessResources>().configureEach {
-    val version = rootProject.version.toString()
+    val version = displayVersion
     inputs.property("@VERSION@", version)
     inputs.property("@YEAR@", lastEditYear)
     filter { x: String ->
