@@ -27,7 +27,6 @@ import org.apache.jmeter.gui.util.JSyntaxTextArea;
 import org.apache.jmeter.gui.util.JTextScrollPane;
 import org.apache.jmeter.gui.util.VerticalPanel;
 import org.apache.jmeter.protocol.http.gui.HTTPArgumentsPanel;
-import org.apache.jmeter.protocol.http.gui.HTTPFileArgsPanel;
 import org.apache.jmeter.protocol.http.sampler.HTTPSamplerBase;
 import org.apache.jmeter.protocol.http.util.HTTPArgument;
 import org.apache.jmeter.protocol.http.util.HTTPFileArg;
@@ -76,7 +75,7 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
 
     private HTTPArgumentsPanel argsPanel;
 
-    private HTTPFileArgsPanel filesPanel;
+    private HTTPUDFileArgsPanel filesPanel;
 
     private JLabeledTextField domain;
 
@@ -577,7 +576,7 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
 
         if(showFileUploadPane) {
             tabFileUploadIndex = ++indx;
-            filesPanel = new HTTPFileArgsPanel();
+            filesPanel = new HTTPUDFileArgsPanel();
             postContentTabbedPane.add(JMeterUtils.getResString("post_files_upload"), filesPanel);
         }
         return postContentTabbedPane;
