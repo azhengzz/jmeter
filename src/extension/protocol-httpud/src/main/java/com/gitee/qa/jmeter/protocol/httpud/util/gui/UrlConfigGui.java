@@ -426,7 +426,6 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
             postContentTabbedPane.setSelectedIndex(TAB_PARAMETERS, false);
         }
         if(showFileUploadPane) {
-            // TODO: Port custom HTTPFileArgsPanel.configure(HTTPFileArg[]) to 5.6.3 (Layer 3)
             filesPanel.configure(el);
         }
 

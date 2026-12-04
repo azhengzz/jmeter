@@ -113,8 +113,10 @@ public class HTTPUDSampler extends HTTPSamplerBase {
                 return errorResult(ex, new HTTPSampleResult());
             }
         }
-//        return impl.sample(u, method, areFollowingRedirect, depth);
-        // TODO: Port sampleWithHTTPArguments to 5.6.3 HTTPAbstractImpl (Layer 3)
+        // 5.1.1 中 HTTPAbstractImpl.sample() 是 public，扩展可直接调用；5.6.3 改为 protected，
+        // 而本类不在 org.apache.jmeter.protocol.http.sampler 包内，只能通过反射调用。
+        // 配置元件请求头的注入改由下方 getHeaderManager() 完成，不再需要向 core 移植
+        // sampleWithHTTPArguments；若将来要消除反射，需在 core 中放开该方法。
         samplingDepth++;
         try {
             java.lang.reflect.Method sampleMethod = HTTPAbstractImpl.class
