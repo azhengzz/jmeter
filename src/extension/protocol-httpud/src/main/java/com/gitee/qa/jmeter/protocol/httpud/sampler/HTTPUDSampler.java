@@ -6,6 +6,8 @@ import com.gitee.qa.jmeter.protocol.httpud.util.gui.HTTPUDArgumentsGui;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.jmeter.config.Argument;
 import org.apache.jmeter.config.Arguments;
+import org.apache.jmeter.protocol.http.control.Header;
+import org.apache.jmeter.protocol.http.control.HeaderManager;
 import org.apache.jmeter.protocol.http.sampler.HTTPSampleResult;
 import org.apache.jmeter.protocol.http.sampler.HTTPSampler;
 import org.apache.jmeter.protocol.http.sampler.HTTPSamplerBase;
@@ -19,6 +21,7 @@ import org.apache.jmeter.samplers.Entry;
 import org.apache.jmeter.samplers.SampleResult;
 import org.apache.jmeter.testelement.property.JMeterProperty;
 import org.apache.jmeter.testelement.property.PropertyIterator;
+import org.apache.jmeter.testelement.property.TestElementProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,6 +42,11 @@ public class HTTPUDSampler extends HTTPSamplerBase {
     HTTPUDConfigElement config;
 
     private transient HTTPAbstractImpl impl;
+
+    // 仅在 sample(URL, ...) 执行期间 > 0；避免配置合并阶段(TestCompiler -> setHeaderManager)
+    // 把配置元件的请求头回写进 sampler 属性。用深度计数而非布尔值，兼容重定向/嵌入资源
+    // 下载时 sample(URL, ...) 的嵌套调用：内层返回后外层仍需合并请求头。
+    private transient int samplingDepth;
 
     public static final String RegexMatch = "@\\{(\\w+)}";  // 参数声明匹配的正则规则
 
@@ -107,6 +115,7 @@ public class HTTPUDSampler extends HTTPSamplerBase {
         }
 //        return impl.sample(u, method, areFollowingRedirect, depth);
         // TODO: Port sampleWithHTTPArguments to 5.6.3 HTTPAbstractImpl (Layer 3)
+        samplingDepth++;
         try {
             java.lang.reflect.Method sampleMethod = HTTPAbstractImpl.class
                     .getDeclaredMethod("sample", URL.class, String.class, boolean.class, int.class);
@@ -114,7 +123,49 @@ public class HTTPUDSampler extends HTTPSamplerBase {
             return (HTTPSampleResult) sampleMethod.invoke(impl, u, method, areFollowingRedirect, depth);
         } catch (Exception ex) {
             return errorResult(ex, new HTTPSampleResult());
+        } finally {
+            samplingDepth--;
         }
+    }
+
+    /**
+     * 采样阶段把 HTTPUDConfigElement 请求头 tab 的参数合并进 HeaderManager，
+     * 同名头以配置元件为准（与 5.1.1 sampleWithHTTPArguments 的 setHeader 覆盖语义一致）。
+     * 非采样阶段返回标准 HeaderManager，避免 TestCompiler 配置合并时把请求头固化进 sampler。
+     */
+    @Override
+    public HeaderManager getHeaderManager() {
+        HeaderManager standard = super.getHeaderManager();
+        if (samplingDepth == 0 || httpHeaderArgumentsValueMap == null || httpHeaderArgumentsValueMap.isEmpty()) {
+            return standard;
+        }
+        HeaderManager merged = standard == null ? new HeaderManager() : (HeaderManager) standard.clone();
+        for (Map.Entry<String, String> entry : httpHeaderArgumentsValueMap.entrySet()) {
+            String name = entry.getKey();
+            if (StringUtils.isBlank(name)) {
+                continue;
+            }
+            merged.removeHeaderNamed(name);
+            merged.add(new Header(name, replacePropertyValueWithArgument(entry.getValue())));
+        }
+        return merged;
+    }
+
+    /**
+     * 配置合并阶段(TestCompiler)会调用本方法；必须直接使用父类属性的原始
+     * HeaderManager 做 merge，避免把 getHeaderManager() 的动态合并结果固化进 sampler。
+     */
+    @Override
+    public void setHeaderManager(final HeaderManager value) {
+        HeaderManager standard = super.getHeaderManager();
+        HeaderManager newValue = value;
+        if (standard != null) {
+            newValue = standard.merge(value);
+            if (LOG.isDebugEnabled()) {
+                LOG.debug("Existing HeaderManager '{}' merged with '{}'", standard.getName(), newValue.getName());
+            }
+        }
+        setProperty(new TestElementProperty(HTTPSamplerBase.HEADER_MANAGER, newValue));
     }
 
     // 判断属性值是否存在参数 形如：@{p_name}
