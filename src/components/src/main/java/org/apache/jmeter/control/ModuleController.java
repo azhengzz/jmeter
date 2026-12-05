@@ -138,7 +138,8 @@ public class ModuleController extends GenericController implements ReplaceableCo
                 traverse(context, nodePathList, 1);
             }
 
-            if(hasReplacementOccured() && selectedNode == null) {
+            // 禁用的模块控制器不应因目标节点失效而终止整个非 GUI 测试
+            if(hasReplacementOccured() && selectedNode == null && this.isEnabled()) {
                 throw new JMeterStopTestException("ModuleController:"
                         + getName()
                         + " has no selected Controller (did you rename some element in the path to target controller?), test was shutdown as a consequence");

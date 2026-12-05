@@ -352,9 +352,10 @@ These dependencies were added to `src/bom-thirdparty/build.gradle.kts` and are N
 
 When modifying extension code, be aware of these known incompatibilities from the 5.1.1 migration:
 
-- **ErrorMetric**: 5.6.3 simplified to only `getResponseCode()`/`getResponseMessage()`. Custom fields (rawResponseCode, responseBody, requestHeader, sampleData) were removed.
+- **ErrorMetric**: 官方 5.6.3 只有 `getResponseCode()`/`getResponseMessage()`。二次开发已把 5.1.1 的 `rawResponseCode`/`responseBody`/`requestHeader`/`sampleData` 四个字段及 getter 恢复到 `src/components`，供 `InfluxdbBackendListenerClient` 写错误明细 tag。**部署时必须手工把重新编译的 `ApacheJMeter_components.jar` 也复制到目标 `lib/ext/`**（`packagePlugins`/`installToJmeter` 只输出插件 JAR，不会带它），否则运行时抛 `NoSuchMethodError`，且因 `Error` 不被 `catch(Exception)` 捕获会导致测试结束后 GUI 卡在"正在停止测试"。5.1.1 的 `hashCode` 追加这四个字段但 `equals` 不比较，违反契约，不要恢复。
+- **ModuleController**: 二次开发补丁——`resolveReplacementSubTree()` 抛 `JMeterStopTestException` 的条件追加 `&& this.isEnabled()`（5.1.1 提交 `2cdebfa`）。上游 5.6.3 及 master 从未合入，**同步上游时极易丢失**。作用：非 GUI（`-n`）下 `runNonGui` 在裁剪禁用节点之前先 resolve 所有 `ReplaceableController`，禁用的坏 ModuleController 会终止整个测试（所有线程组不启动）；加上 guard 后它随禁用元素一起被跳过。回归测试未添加（避免新增测试夹具文件）。已知残留：guard 只查 MC 自身 enabled，启用的 MC 位于禁用父控制器下仍会终止；GUI 对"启用但目标坏"的 MC 会报线程组启动失败。改动位于 `ApacheJMeter_components.jar`，部署同上需手工替换。
 - **JGit SSH**: `JschConfigSessionFactory` removed in JGit 5.13. Use custom `SshSessionFactory` with `JschRemoteSession` wrapper (see `GitSampler.java`).
-- **HTTPAbstractImpl.sample()**: Method is `protected` in 5.6.3. HTTPUDSampler uses reflection as workaround pending Layer 3 core port.
+- **HTTPAbstractImpl.sample()**: Method is `protected` in 5.6.3 and `sampleWithHTTPArguments()` does not exist (removed with the core modification). HTTPUDSampler calls it via reflection; config-element headers are injected by overriding `getHeaderManager()` instead. Removing the reflection would require a core visibility change.
 - **ArgumentsPanel**: `getAddFromClipboardButton()`, `setReadOnly()` removed in 5.6.
 - **JMeterTreeModel**: `recursiveHashTree()` removed in 5.6.
 - **JMeterUtils.getJmxName()**: Removed in 5.6.3. Use `FileServer.getFileServer().getScriptName()` instead.
