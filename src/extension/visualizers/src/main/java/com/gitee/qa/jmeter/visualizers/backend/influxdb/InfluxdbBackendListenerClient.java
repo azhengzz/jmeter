@@ -193,8 +193,8 @@ public class InfluxdbBackendListenerClient extends AbstractBackendListenerClient
         addMetric(transaction, metric.getFailures(), null, null, TAG_KO, metric.getKoMean(), metric.getKoMinTime(),
                 metric.getKoMaxTime(), koPercentiles.values(), metric::getKoPercentile);
 
-        metric.getErrors().forEach((error, count) -> addErrorMetric(transaction, error.getResponseCode(), error.getResponseCode(),
-                error.getResponseMessage(), "", "", "", count));
+        metric.getErrors().forEach((error, count) -> addErrorMetric(transaction, error.getResponseCode(), error.getRawResponseCode(),
+                error.getResponseMessage(), error.getResponseBody(), error.getRequestHeader(), error.getSampleData(), count));
     }
 
     private void addErrorMetric(String transaction, String responseCode, String rawResponseCode, String responseMessage, String responseBody, String requestHeader, String sampleData, long count) {

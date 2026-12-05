@@ -35,22 +35,47 @@ public class ErrorMetric {
     private String responseCode = ""; // Never return null
 
     /**
+     * HTTP status code of a sample result.
+     * It is kept even when an assertion fails and {@link #responseCode} is replaced by {@code ASSERTION_FAILED}.
+     */
+    private String rawResponseCode = ""; // Never return null
+
+    /**
      * Error response message of a sample result, , by example : "bad request"
      */
     private String responseMessage = ""; // Never return null
+
+    /**
+     * Error response body of a sample result
+     */
+    private String responseBody = ""; // Never return null
+
+    /**
+     * Error request header of a sample result
+     */
+    private String requestHeader = ""; // Never return null
+
+    /**
+     * Error sample data of a sample result
+     */
+    private String sampleData = ""; // Never return null
 
     public ErrorMetric() {
     }
 
     public ErrorMetric(SampleResult result) {
+        responseBody = StringUtils.defaultString(result.getResponseDataAsString());
+        requestHeader = StringUtils.defaultString(result.getRequestHeaders());
+        sampleData = StringUtils.defaultString(result.getSamplerData());
+        rawResponseCode = StringUtils.defaultString(result.getResponseCode());
         if (MetricUtils.isSuccessCode(responseCode) ||
                 (StringUtils.isEmpty(responseCode) &&
                         !StringUtils.isEmpty(result.getFirstAssertionFailureMessage()))) {
             responseCode = MetricUtils.ASSERTION_FAILED;
-            responseMessage = result.getFirstAssertionFailureMessage();
+            responseMessage = StringUtils.defaultString(result.getFirstAssertionFailureMessage());
         } else {
-            responseCode = result.getResponseCode();
-            responseMessage = result.getResponseMessage();
+            responseCode = rawResponseCode;
+            responseMessage = StringUtils.defaultString(result.getResponseMessage());
         }
     }
 
@@ -73,6 +98,50 @@ public class ErrorMetric {
             return "None";
         } else {
             return responseMessage.trim();
+        }
+    }
+
+    /**
+     * @return the HTTP status code, '0' if the code is empty
+     */
+    public String getRawResponseCode() {
+        if (rawResponseCode == null || rawResponseCode.isEmpty()) {
+            return "0";
+        } else {
+            return rawResponseCode.trim();
+        }
+    }
+
+    /**
+     * @return the response body, 'None' if it is empty
+     */
+    public String getResponseBody() {
+        if (responseBody == null || responseBody.isEmpty()) {
+            return "None";
+        } else {
+            return responseBody.trim();
+        }
+    }
+
+    /**
+     * @return the request headers, 'None' if they are empty
+     */
+    public String getRequestHeader() {
+        if (requestHeader == null || requestHeader.isEmpty()) {
+            return "None";
+        } else {
+            return requestHeader.trim();
+        }
+    }
+
+    /**
+     * @return the sampler data, 'None' if it is empty
+     */
+    public String getSampleData() {
+        if (sampleData == null || sampleData.isEmpty()) {
+            return "None";
+        } else {
+            return sampleData.trim();
         }
     }
 
