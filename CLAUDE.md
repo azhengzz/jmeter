@@ -368,6 +368,7 @@ When modifying extension code, be aware of these known incompatibilities from th
 - **JMeterTreeModel**: `recursiveHashTree()` removed in 5.6.
 - **JMeterUtils.getJmxName()**: Removed in 5.6.3. Use `FileServer.getFileServer().getScriptName()` instead.
 - **CsvUtil**: Moved from `org.apache.jmeter.util` to `com.gitee.qa.jmeter.util` (was a core modification in 5.1.1).
+- **TableEditor 从剪切板添加（2026-12-07）**: 二次开发补丁——`src/core` 的 `TableEditor.ClipListener` 原先把剪切板单元格的原始 `String` 直接传给所有列；`ValueAssertionTableElement.setEnable(Boolean)` 是第一个非 String 列（「启用?」复选框），`Functor` 缓存首次解析的 `setEnable(Boolean)` 后用 String 调用会抛 `IllegalArgumentException: argument type mismatch`，且 `JMeterError` 是 `Error` 不被 `catch(Exception)` 捕获，导致 EDT 崩溃。现改为 `fillRowFromClipboard()`，按 `model.getColumnClass(i)` 把 `Boolean` 列用 `Boolean.valueOf(text.trim())` 转换（同时 trim Windows CRLF 换行残留的 `\r`），并保留「多余列被忽略」的原有行为；回归测试见 `src/core/src/test/.../TestTableEditorClipboard.java`。**改动位于 `ApacheJMeter_core.jar`，上游 5.6.3 从未合入，同步上游时极易丢失**；部署必须用 `./gradlew deployModule -Pmodule=:src:core -PchecksumIgnore -PenableErrorprone=false`（`packagePlugins`/`installToJmeter` 只处理扩展模块，不会更新 stock jar）。Swing 复制表格时把 Boolean 单元格序列化为 `true`/`false` 文本，粘贴时按列类型转换即可。
 
 ### Required Build Flags
 

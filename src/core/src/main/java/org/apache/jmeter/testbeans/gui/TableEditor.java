@@ -267,6 +267,29 @@ public class TableEditor extends PropertyEditorSupport implements FocusListener,
                 .toArray(Class<?>[]::new);
     }
 
+    /**
+     * Write the tab-separated cells of one clipboard line into the last row of
+     * the model. Non-String columns (e.g. the Boolean "enable" column of the
+     * ValuesAssert assertion) have a setter whose parameter is not String;
+     * passing the raw text makes the {@link Functor} invoke its cached setter
+     * method with a String and fail with "argument type mismatch".
+     *
+     * @param model target table model
+     * @param columns tab-separated cell texts
+     */
+    static void fillRowFromClipboard(ObjectTableModel model, String[] columns) {
+        // Extra clipboard columns are ignored, as setValueAt used to do.
+        for (int i = 0; i < columns.length && i < model.getColumnCount(); i++) {
+            Object value = columns[i];
+            if (model.getColumnClass(i) == Boolean.class) {
+                // Swing copies a Boolean cell as "true"/"false"; trim the trailing \r
+                // left by split("\n") when the clipboard uses CRLF line endings.
+                value = Boolean.valueOf(columns[i].trim());
+            }
+            model.setValueAt(value, model.getRowCount() - 1, i);
+        }
+    }
+
     @Override
     public void tableChanged(TableModelEvent e) {
         this.firePropertyChange();
@@ -322,9 +345,7 @@ public class TableEditor extends PropertyEditorSupport implements FocusListener,
 
                     model.addRow(clazz.getDeclaredConstructor().newInstance());
 
-                    for (int i=0; i < columns.length; i++) {
-                        model.setValueAt(columns[i], model.getRowCount() - 1, i);
-                    }
+                    fillRowFromClipboard(model, columns);
                 }
 
                 if(model.getRowCount()>1) {
