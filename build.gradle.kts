@@ -17,6 +17,9 @@
 
 import com.github.vlsi.gradle.properties.dsl.lastEditYear
 import com.github.vlsi.gradle.release.RepositoryType
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+import java.io.IOException
+import java.util.Properties
 
 plugins {
     id("build-logic.root-build")
@@ -162,7 +165,7 @@ releaseParams {
 // 二次开发插件打包（自动发现 src/extension/ 下所有子模块）
 //   ./gradlew listPluginDeps
 //   ./gradlew packagePlugins
-//   ./gradlew installToJmeter -PtargetJmeter=/path/to/jmeter
+//   ./gradlew deployModule -Pmodule=:src:extension:protocol-httpud   # 只部署改动模块；省略 -Pmodule 则全量
 // 新增模块只需在 settings.gradle.kts / build.gradle.kts / dist 注册即可自动生效
 // 第三方依赖自动检测：扩展模块 classpath - 原版JMeter classpath = 额外依赖
 // ============================================================
@@ -177,14 +180,19 @@ extModules.forEach { mod ->
     extensionRuntime.dependencies.add(dependencies.create(project(":$mod")))
 }
 
-// 原版 JMeter 的 runtime classpath（components -> core -> jorphan -> ...）
-val stockRuntime = configurations.create("stockRuntime")
-stockRuntime.dependencies.add(dependencies.create(project(":src:components")))
-
-// 差集 = 扩展模块额外引入的第三方依赖（自动排除原版JMeter已有的和插件自身JAR）
-val extraPluginDeps = extensionRuntime
-    .minus(stockRuntime)
-    .filter { !it.name.startsWith("jmeter-plugins-gitee-") }
+// 第三方依赖 = extensionRuntime 中所有「外部」构件。
+// 用 Gradle 组件标识判定，不按文件名猜测：本仓库构建的 JMeter 模块和插件 JAR 都是
+// ProjectComponentIdentifier，会被精确排除，因此不会带版本号误塞进目标 lib/。
+val extraPluginDeps = files(
+    provider {
+        extensionRuntime.resolvedConfiguration.resolvedArtifacts
+            .filter {
+                val compId = it.id.componentIdentifier
+                compId !is ProjectComponentIdentifier || !compId.build.isCurrentBuild
+            }
+            .map { it.file }
+    }
+)
 
 tasks.register("listPluginDeps") {
     group = "plugin-packaging"
@@ -225,48 +233,143 @@ tasks.register<Copy>("packagePlugins") {
     doLast { println("打包完成 (${extModules.size}个插件JAR + ${extraPluginDeps.files.size}个第三方依赖): ${out.asFile}") }
 }
 
+// 模块以完整 Gradle 项目路径指定，如 :src:extension:protocol-httpud、:src:protocol:http
+// 允许省略前导冒号（src:extension:protocol-httpud）
+fun resolveModulePath(raw: String): String {
+    val path = if (raw.startsWith(":")) raw else ":$raw"
+    return path.takeIf { findProject(it) != null }
+        ?: throw GradleException("未知模块: $raw（请使用完整 Gradle 项目路径，如 :src:extension:protocol-httpud）")
+}
+
+// 模块 JAR 在目标 JMeter 安装中的位置（依据 src/dist 的 copyLibs/copyBinLibs 布局）
+fun targetLocationFor(projectPath: String, jarName: String): Pair<String, String> {
+    val versionless = jarName.replaceFirst(Regex("-[\\d.]+.*\\.jar$"), ".jar")
+    return when {
+        projectPath.startsWith(":src:extension:") -> "lib/ext" to versionless
+        projectPath == ":src:launcher" -> "bin" to "ApacheJMeter.jar"
+        projectPath in listOf(":src:jorphan", ":src:bshclient") -> "lib" to versionless
+        else -> "lib/ext" to versionless
+    }
+}
+
+// 本机 JMeter 安装目录：-PtargetJmeter > build-local.properties 的 jmeter.install.dirs > JMETER_HOME
+val jmeterInstallDirs: List<File> = run {
+    val single = (project.findProperty("targetJmeter") as? String)?.takeIf { it.isNotBlank() }
+    if (single != null) return@run listOf(file(single))
+    val props = rootProject.file("build-local.properties")
+    val fromFile = if (props.exists()) {
+        val p = Properties()
+        props.inputStream().use { p.load(it) }
+        p.getProperty("jmeter.install.dirs")
+    } else null
+    val raw = fromFile?.takeIf { it.isNotBlank() }
+        ?: System.getenv("JMETER_HOME")?.takeIf { it.isNotBlank() }
+        ?: return@run emptyList()
+    raw.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }.map { file(it) }
+}
+
 tasks.register("installToJmeter") {
     group = "plugin-packaging"
-    description = "安装扩展JAR及第三方依赖到目标JMeter目录 (-PtargetJmeter=路径，基于目标lib/自动检测)"
-
-    val target = project.findProperty("targetJmeter") as? String
-        ?: throw GradleException("请指定: -PtargetJmeter=/path/to/jmeter-5.6.3")
-    val root = file(target)
-    if (!root.resolve("bin/jmeter.bat").exists() && !root.resolve("bin/jmeter").exists())
-        throw GradleException("$target 不是合法JMeter目录")
+    description = "安装扩展JAR及第三方依赖到 jmeter.install.dirs 配置的 JMeter 目录（基于目标lib/自动检测）"
 
     dependsOn(extModules.map { ":${it}:jar" })
 
     doLast {
-        val targetLib = File(root, "lib")
-        val targetExt = File(root, "lib/ext")
+        if (jmeterInstallDirs.isEmpty()) {
+            logger.warn("未配置 JMeter 安装目录，跳过安装。可在 build-local.properties 设置 jmeter.install.dirs 或设置环境变量 JMETER_HOME")
+            return@doLast
+        }
 
         // 从 jar 文件名中剥离版本号，如 xmlbeans-3.1.0.jar -> xmlbeans
         fun baseName(name: String) = name.replaceFirst(Regex("-[\\d.]+.*\\.jar$"), "")
 
-        // 1. 复制插件 JAR（去掉版本号）
-        extModules.forEach { mod ->
-            val jarTask = tasks.getByPath(":${mod}:jar")
-            jarTask.outputs.files.forEach { jar ->
-                val newName = jar.name.replaceFirst(Regex("-[\\d.]+.*\\.jar$"), ".jar")
-                jar.copyTo(File(targetExt, newName), overwrite = true)
+        jmeterInstallDirs.forEach { root ->
+            if (!root.resolve("bin/jmeter.bat").exists() && !root.resolve("bin/jmeter").exists()) {
+                logger.warn("不是合法JMeter目录，跳过: $root")
+                return@forEach
+            }
+            val targetLib = File(root, "lib")
+            val targetExt = File(root, "lib/ext")
+
+            // 1. 复制插件 JAR（去掉版本号）
+            extModules.forEach { mod ->
+                val jarTask = tasks.getByPath(":${mod}:jar")
+                jarTask.outputs.files.forEach { jar ->
+                    val newName = jar.name.replaceFirst(Regex("-[\\d.]+.*\\.jar$"), ".jar")
+                    jar.copyTo(File(targetExt, newName), overwrite = true)
+                }
+            }
+
+            // 2. 收集目标 lib/ 中已有的 jar 基名（用于去重）
+            val existing = targetLib.listFiles()
+                ?.filter { it.name.endsWith(".jar") }
+                ?.map { baseName(it.name) }
+                ?.toSet() ?: emptySet()
+
+            // 3. 复制扩展模块的传递依赖（目标 lib/ 中没有的）
+            val newDeps = extraPluginDeps.files
+                .filter { baseName(it.name) !in existing }
+            newDeps.forEach { jar ->
+                jar.copyTo(File(targetLib, jar.name), overwrite = true)
+            }
+
+            println("已安装 ${extModules.size} 个插件JAR + ${newDeps.size}个新增第三方依赖到: $root")
+        }
+    }
+}
+
+// 按模块部署：-Pmodule=:src:extension:protocol-httpud 只构建并部署该模块；省略 -Pmodule 则全量（等同 installToJmeter）
+tasks.register("deployModule") {
+    group = "plugin-packaging"
+    description = "构建并部署指定模块到 jmeter.install.dirs（-Pmodule=完整项目路径，逗号分隔；省略则全量）"
+
+    val request = (project.findProperty("module") as? String)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    val modulePaths = request?.map { resolveModulePath(it) }
+
+    dependsOn(if (modulePaths == null) listOf("installToJmeter") else modulePaths.map { "$it:jar" })
+
+    doLast {
+        if (modulePaths == null) return@doLast
+        if (jmeterInstallDirs.isEmpty()) {
+            logger.warn("未配置 JMeter 安装目录，跳过部署。可在 build-local.properties 设置 jmeter.install.dirs 或设置环境变量 JMETER_HOME")
+            return@doLast
+        }
+        var deployedDirs = 0
+        var failedDirs = 0
+        jmeterInstallDirs.forEach { root ->
+            if (!root.resolve("bin/jmeter.bat").exists() && !root.resolve("bin/jmeter").exists()) {
+                logger.warn("不是合法JMeter目录，跳过: $root")
+                return@forEach
+            }
+            // 先复制到临时文件再替换，JMeter 运行时仍能继续使用旧 jar
+            try {
+                modulePaths.forEach { projectPath ->
+                    val jarTask = tasks.getByPath("$projectPath:jar")
+                    jarTask.outputs.files.forEach { jar ->
+                        val (dir, newName) = targetLocationFor(projectPath, jar.name)
+                        val dest = File(File(root, dir), newName)
+                        dest.parentFile.mkdirs()
+                        val tmp = File(dest.parentFile, "$newName.tmp")
+                        jar.copyTo(tmp, overwrite = true)
+                        if (dest.exists() && !dest.delete()) {
+                            tmp.delete()
+                            throw IOException("无法删除被占用的文件: $dest（请先关闭该目录的 JMeter）")
+                        }
+                        if (!tmp.renameTo(dest)) {
+                            tmp.delete()
+                            throw IOException("无法替换文件: $dest（请先关闭该目录的 JMeter）")
+                        }
+                        println("部署: $projectPath -> ${dest.relativeTo(root)}")
+                    }
+                }
+                deployedDirs++
+            } catch (e: Exception) {
+                failedDirs++
+                logger.warn("部署失败（目标可能正被 JMeter 占用，请先关闭该目录的 JMeter 后重试）: $root\n  ${e.message}")
             }
         }
-
-        // 2. 收集目标 lib/ 中已有的 jar 基名（用于去重）
-        val existing = targetLib.listFiles()
-            ?.filter { it.name.endsWith(".jar") }
-            ?.map { baseName(it.name) }
-            ?.toSet() ?: emptySet()
-
-        // 3. 复制扩展模块的传递依赖（目标 lib/ 中没有的）
-        val newDeps = extensionRuntime.files
-            .filter { !it.name.startsWith("jmeter-plugins-gitee-") }
-            .filter { baseName(it.name) !in existing }
-        newDeps.forEach { jar ->
-            jar.copyTo(File(targetLib, jar.name), overwrite = true)
-        }
-
-        println("已安装 ${extModules.size} 个插件JAR + ${newDeps.size}个新增第三方依赖到: $target")
+        println("已部署 ${modulePaths.size} 个模块到 $deployedDirs 个 JMeter 目录" +
+            if (failedDirs > 0) "，$failedDirs 个失败（见上方警告）" else "")
+        if (failedDirs > 0) throw GradleException("有 $failedDirs 个 JMeter 目录部署失败")
     }
 }

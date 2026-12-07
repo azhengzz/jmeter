@@ -289,11 +289,11 @@ casutg → util, threads, kg.apc:jmeter-plugins-cmn-jmeter
    ":src:extension:new-module",
    ```
 
-完成后 `listPluginDeps` / `packagePlugins` / `installToJmeter` / `createDist` 自动生效，无需修改打包逻辑。
+完成后 `listPluginDeps` / `packagePlugins` / `deployModule` / `installToJmeter` / `createDist` 自动生效，无需修改打包逻辑。
 
 ### Extension Build Commands
 
-**Building the full distribution (includes all 11 plugin JARs in lib/ext/):**
+**Building the full distribution (includes all 12 plugin JARs in lib/ext/):**
 ```bash
 ./gradlew createDist -PchecksumIgnore -PenableErrorprone=false
 ./gradlew runGui -PchecksumIgnore -PenableErrorprone=false
@@ -319,18 +319,23 @@ done
 
 ### Plugin Packaging Tasks
 
-Three convenience tasks are defined in root `build.gradle.kts`:
+Four convenience tasks are defined in root `build.gradle.kts`:
 
 | Task | Purpose |
 |------|---------|
-| `./gradlew listPluginDeps` | List all 11 plugin JARs and their 3rd-party dependencies |
+| `./gradlew listPluginDeps` | List all 12 plugin JARs and their 3rd-party dependencies |
 | `./gradlew packagePlugins` | Package all plugin JARs into `plugin-package/lib/ext/` (no version suffix) |
-| `./gradlew installToJmeter -PtargetJmeter=<path>` | One-click install plugin JARs to a target JMeter installation |
+| `./gradlew deployModule -Pmodule=<gradle path>` | Build and deploy only the named module(s), specified by **full Gradle project path** (`:src:extension:protocol-httpud`, `:src:protocol:http`, `:src:components`); leading colon optional; omit `-Pmodule` to deploy all |
+| `./gradlew installToJmeter` | Install all plugin JARs + 3rd-party deps to every configured JMeter dir |
 
-All three require the standard flags:
+Deployment targets come from, in priority order: `-PtargetJmeter=<path>` > `build-local.properties` (`jmeter.install.dirs`, comma/semicolon separated, **forward slashes required**) > env var `JMETER_HOME`. With none configured the task warns and skips instead of failing, so `./gradlew tasks` keeps working. Each dir is validated via `bin/jmeter(.bat)`; invalid dirs are skipped individually. Files are placed by module kind: extensions → `lib/ext/`, `:src:launcher` → `bin/ApacheJMeter.jar`, `:src:jorphan`/`:src:bshclient` → `lib/`, other stock modules (e.g. `:src:components`, `:src:protocol:http`) → `lib/ext/ApacheJMeter_<name>.jar` (version suffix stripped).
+
+All four require the standard flags:
 ```bash
 ./gradlew packagePlugins -PchecksumIgnore -PenableErrorprone=false
-./gradlew installToJmeter -PtargetJmeter=/opt/jmeter-5.6.3 -PchecksumIgnore -PenableErrorprone=false
+./gradlew deployModule -Pmodule=":src:extension:protocol-httpud,:src:extension:control" -PchecksumIgnore -PenableErrorprone=false
+
+./gradlew installToJmeter -PchecksumIgnore -PenableErrorprone=false
 ```
 
 ### New Third-Party Dependencies
@@ -352,7 +357,7 @@ These dependencies were added to `src/bom-thirdparty/build.gradle.kts` and are N
 
 When modifying extension code, be aware of these known incompatibilities from the 5.1.1 migration:
 
-- **ErrorMetric**: 官方 5.6.3 只有 `getResponseCode()`/`getResponseMessage()`。二次开发已把 5.1.1 的 `rawResponseCode`/`responseBody`/`requestHeader`/`sampleData` 四个字段及 getter 恢复到 `src/components`，供 `InfluxdbBackendListenerClient` 写错误明细 tag。**部署时必须手工把重新编译的 `ApacheJMeter_components.jar` 也复制到目标 `lib/ext/`**（`packagePlugins`/`installToJmeter` 只输出插件 JAR，不会带它），否则运行时抛 `NoSuchMethodError`，且因 `Error` 不被 `catch(Exception)` 捕获会导致测试结束后 GUI 卡在"正在停止测试"。5.1.1 的 `hashCode` 追加这四个字段但 `equals` 不比较，违反契约，不要恢复。
+- **ErrorMetric**: 官方 5.6.3 只有 `getResponseCode()`/`getResponseMessage()`。二次开发已把 5.1.1 的 `rawResponseCode`/`responseBody`/`requestHeader`/`sampleData` 四个字段及 getter 恢复到 `src/components`，供 `InfluxdbBackendListenerClient` 写错误明细 tag。**部署时必须确保目标 `lib/ext/ApacheJMeter_components.jar` 是重新编译的版本**：用 `./gradlew deployModule -Pmodule=:src:components`（会构建并写入正确的 `lib/ext/ApacheJMeter_components.jar`）。注意 `packagePlugins`/`installToJmeter` **不会**更新 `lib/ext` 下的 stock jar（第三方依赖按 Gradle 组件标识判定，`ProjectComponentIdentifier` 会被排除，不会把项目构件误塞进 `lib/`）。否则运行时抛 `NoSuchMethodError`，且因 `Error` 不被 `catch(Exception)` 捕获会导致测试结束后 GUI 卡在"正在停止测试"。5.1.1 的 `hashCode` 追加这四个字段但 `equals` 不比较，违反契约，不要恢复。
 - **ModuleController**: 二次开发补丁——`resolveReplacementSubTree()` 抛 `JMeterStopTestException` 的条件追加 `&& this.isEnabled()`（5.1.1 提交 `2cdebfa`）。上游 5.6.3 及 master 从未合入，**同步上游时极易丢失**。作用：非 GUI（`-n`）下 `runNonGui` 在裁剪禁用节点之前先 resolve 所有 `ReplaceableController`，禁用的坏 ModuleController 会终止整个测试（所有线程组不启动）；加上 guard 后它随禁用元素一起被跳过。回归测试未添加（避免新增测试夹具文件）。已知残留：guard 只查 MC 自身 enabled，启用的 MC 位于禁用父控制器下仍会终止；GUI 对"启用但目标坏"的 MC 会报线程组启动失败。改动位于 `ApacheJMeter_components.jar`，部署同上需手工替换。
 - **JGit SSH**: `JschConfigSessionFactory` removed in JGit 5.13. Use custom `SshSessionFactory` with `JschRemoteSession` wrapper (see `GitSampler.java`).
 - **HTTPAbstractImpl.sample()**: Method is `protected` in 5.6.3 and `sampleWithHTTPArguments()` does not exist (removed with the core modification). HTTPUDSampler calls it via reflection; config-element headers are injected by overriding `getHeaderManager()` instead. Removing the reflection would require a core visibility change.
