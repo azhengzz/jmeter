@@ -19,14 +19,18 @@ public class HTTPHeaderParametersGui extends JPanel {
 
     HTTPHeaderParametersPanel httpHeaderParametersPanel;
 
+    private final boolean readOnly;
+
     public HTTPHeaderParametersGui(){
         this(false);
     }
 
     public HTTPHeaderParametersGui(boolean readOnly){
+        this.readOnly = readOnly;
         init();
         if (readOnly) {
-            // setReadOnly removed in JMeter 5.6
+            // setReadOnly removed in JMeter 5.6，改由扩展模块按组件树禁用
+            ReadOnlyArgumentsPanel.setReadOnly(httpHeaderParametersPanel);
         }
     }
 
@@ -57,6 +61,9 @@ public class HTTPHeaderParametersGui extends JPanel {
         setName(el.getName());
         Arguments arguments = (Arguments) el.getProperty(HTTPUDConfigElement.HTTP_HEADER_PARAMETERS_NAME).getObjectValue();
         httpHeaderParametersPanel.configure(arguments);
+        if (readOnly) {
+            ReadOnlyArgumentsPanel.setReadOnly(httpHeaderParametersPanel);
+        }
     }
 
     // 请求头Tab页注释

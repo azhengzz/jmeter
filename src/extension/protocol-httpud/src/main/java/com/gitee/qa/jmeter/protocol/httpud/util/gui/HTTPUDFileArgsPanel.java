@@ -192,6 +192,30 @@ public class HTTPUDFileArgsPanel extends JPanel implements ActionListener {
 
 
     /**
+     * 用已经替换过参数占位符的文件参数填充表格（只读预览用）。
+     *
+     * @param httpFileArgs 文件参数数组，允许为 {@code null}
+     */
+    public void configure(HTTPFileArg[] httpFileArgs) {
+        if (httpFileArgs != null) {
+            tableModel.clearData();
+            for (HTTPFileArg file : httpFileArgs) {
+                tableModel.addRow(file);
+            }
+            checkButtonsStatus();
+        }
+    }
+
+    /**
+     * 禁用表格与全部按钮，使只读预览无法编辑文件行。
+     * 5.1.1 的 setReadOnly() 只禁用了 add/delete/browse，但本面板还有
+     * 剪贴板、上移、下移、详情等按钮，这里按组件树统一禁用。
+     */
+    public void setReadOnly() {
+        ReadOnlyArgumentsPanel.setReadOnly(this);
+    }
+
+    /**
      * Enable or disable the delete button depending on whether or not there is
      * a row to be deleted.
      */

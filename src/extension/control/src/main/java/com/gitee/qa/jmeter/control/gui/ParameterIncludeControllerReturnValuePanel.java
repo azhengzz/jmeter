@@ -15,7 +15,11 @@ import org.apache.jorphan.reflect.Functor;
 import javax.swing.*;
 import javax.swing.table.TableColumn;
 import javax.swing.table.TableModel;
+import java.awt.Component;
+import java.awt.Container;
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.Iterator;
 
 public class ParameterIncludeControllerReturnValuePanel extends ArgumentsPanel {
@@ -54,7 +58,8 @@ public class ParameterIncludeControllerReturnValuePanel extends ArgumentsPanel {
         super(label);
         // 禁用添加、粘贴按钮
         super.getAddButton().setEnabled(false);
-        // getAddFromClipboardButton removed in JMeter 5.6
+        // getAddFromClipboardButton removed in JMeter 5.6：按 actionCommand 找到剪贴板按钮
+        disableClipboardButton();
         JTable t = getTable();
         if (!nameColumnEditable) {
             TableColumn column = t.getColumnModel().getColumn(0);
@@ -82,6 +87,28 @@ public class ParameterIncludeControllerReturnValuePanel extends ArgumentsPanel {
         }
     }
 
+
+    /**
+     * 5.6.3 原生 ArgumentsPanel 不再暴露剪贴板按钮访问器，按组件树查找其
+     * actionCommand="addFromClipboard" 的按钮并禁用（与 5.1.1 定制一致）。
+     */
+    private void disableClipboardButton() {
+        Deque<Component> stack = new ArrayDeque<>();
+        stack.push(this);
+        while (!stack.isEmpty()) {
+            Component component = stack.pop();
+            if (component instanceof AbstractButton
+                    && "addFromClipboard".equals(((AbstractButton) component).getActionCommand())) {
+                component.setEnabled(false);
+                return;
+            }
+            if (component instanceof Container) {
+                for (Component child : ((Container) component).getComponents()) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
 
     @Override
     protected void initializeTableModel() {

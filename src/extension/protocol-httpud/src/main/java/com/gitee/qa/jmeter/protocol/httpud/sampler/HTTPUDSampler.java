@@ -21,13 +21,13 @@ import org.apache.jmeter.samplers.Entry;
 import org.apache.jmeter.samplers.SampleResult;
 import org.apache.jmeter.testelement.property.JMeterProperty;
 import org.apache.jmeter.testelement.property.PropertyIterator;
-import org.apache.jmeter.testelement.property.TestElementProperty;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -49,6 +49,12 @@ public class HTTPUDSampler extends HTTPSamplerBase {
     private transient int samplingDepth;
 
     public static final String RegexMatch = "@\\{(\\w+)}";  // 参数声明匹配的正则规则
+
+    /** Pattern 是线程安全的，避免在采样热路径上为每个请求/每个头重复编译。 */
+    private static final Pattern PARAMETER_PATTERN = Pattern.compile(RegexMatch);
+
+    /** 一次外层 sample(URL,...) 只构建一次 merged HeaderManager，避免每次 getHeaderManager() 深拷贝。 */
+    private transient HeaderManager mergedHeaderManager;
 
     // HTTP User Defined Element Configuration配置元件中的自定义参数，{参数名:参数默认值}
     Map<String, String> parametersValueMap;
@@ -74,6 +80,7 @@ public class HTTPUDSampler extends HTTPSamplerBase {
 
     @Override
     public SampleResult sample(Entry e) {
+        mergedHeaderManager = null; // 每次迭代重新解析配置与请求头
         try {
             config = HTTPUDConfigElement.getHTTPUDConfigElement(getVariableName().trim());
             parametersValueMap = config.getUserDefinedParametersValueAsMap();
@@ -117,6 +124,7 @@ public class HTTPUDSampler extends HTTPSamplerBase {
         // 而本类不在 org.apache.jmeter.protocol.http.sampler 包内，只能通过反射调用。
         // 配置元件请求头的注入改由下方 getHeaderManager() 完成，不再需要向 core 移植
         // sampleWithHTTPArguments；若将来要消除反射，需在 core 中放开该方法。
+        boolean outermost = samplingDepth == 0;
         samplingDepth++;
         try {
             java.lang.reflect.Method sampleMethod = HTTPAbstractImpl.class
@@ -127,54 +135,99 @@ public class HTTPUDSampler extends HTTPSamplerBase {
             return errorResult(ex, new HTTPSampleResult());
         } finally {
             samplingDepth--;
+            if (outermost) {
+                mergedHeaderManager = null; // 外层采样结束即失效，避免跨迭代/跨请求复用
+            }
         }
     }
 
     /**
      * 采样阶段把 HTTPUDConfigElement 请求头 tab 的参数合并进 HeaderManager，
-     * 同名头以配置元件为准（与 5.1.1 sampleWithHTTPArguments 的 setHeader 覆盖语义一致）。
-     * 非采样阶段返回标准 HeaderManager，避免 TestCompiler 配置合并时把请求头固化进 sampler。
+     * 同名头以配置元件为准。请求头值不做 @{p_name} 替换（与 5.1.1 一致，
+     * 见 HTTPHeaderParametersGui 的提示）。非采样阶段返回标准 HeaderManager，
+     * 避免 TestCompiler 配置合并时把请求头固化进 sampler。
+     *
+     * <p>ASyncSample 通过 {@code AbstractTestElement.clone()} 生成子 sampler，
+     * 普通 Java 字段不会被复制，因此这里在需要时按 VARIABLE_NAME 属性重新解析
+     * 配置元件（{@link #ensureHeaderContext()}），使并行嵌入资源请求同样带上配置头。
+     *
+     * <p>一次外层 sample(URL,...) 内只读构建一次 merged 结果并缓存，避免
+     * HeaderManager.clone() 的反射深拷贝与正则编译进入每请求热路径。
      */
     @Override
     public HeaderManager getHeaderManager() {
-        HeaderManager standard = super.getHeaderManager();
-        if (samplingDepth == 0 || httpHeaderArgumentsValueMap == null || httpHeaderArgumentsValueMap.isEmpty()) {
-            return standard;
+        if (samplingDepth == 0) {
+            return super.getHeaderManager();
         }
-        HeaderManager merged = standard == null ? new HeaderManager() : (HeaderManager) standard.clone();
-        for (Map.Entry<String, String> entry : httpHeaderArgumentsValueMap.entrySet()) {
-            String name = entry.getKey();
-            if (StringUtils.isBlank(name)) {
-                continue;
+        if (mergedHeaderManager == null) {
+            if (httpHeaderArgumentsValueMap == null) {
+                // 仅克隆体（ASyncSample）需要重新解析；正常采样路径由 sample(Entry) 初始化
+                try {
+                    ensureHeaderContext();
+                } catch (RuntimeException ex) {
+                    LOG.warn("Cannot resolve HTTPUD configuration for header merge, using standard headers", ex);
+                    // 清空半初始化的上下文，避免后续 config 访问器拿到残缺字段；
+                    // 空 map 同时阻止同一采样内重复重试与重复告警。
+                    config = null;
+                    parametersValueMap = null;
+                    parametersRequiredMap = null;
+                    argumentsValueMap = null;
+                    httpHeaderArgumentsValueMap = java.util.Collections.emptyMap();
+                    return super.getHeaderManager();
+                }
             }
-            merged.removeHeaderNamed(name);
-            merged.add(new Header(name, replacePropertyValueWithArgument(entry.getValue())));
+            if (httpHeaderArgumentsValueMap == null || httpHeaderArgumentsValueMap.isEmpty()) {
+                return super.getHeaderManager();
+            }
+            HeaderManager standard = super.getHeaderManager();
+            HeaderManager merged = standard == null ? new HeaderManager() : (HeaderManager) standard.clone();
+            // HTTP 头名大小写不敏感：按小写名去重（后出现的覆盖前面的），
+            // 但发出的头名仍保留用户录入的原始大小写。
+            Map<String, Map.Entry<String, String>> normalized = new LinkedHashMap<>();
+            for (Map.Entry<String, String> entry : httpHeaderArgumentsValueMap.entrySet()) {
+                String name = entry.getKey();
+                if (StringUtils.isBlank(name)) {
+                    continue;
+                }
+                normalized.put(name.trim().toLowerCase(Locale.ROOT), entry);
+            }
+            for (Map.Entry<String, String> entry : normalized.values()) {
+                String name = entry.getKey().trim();
+                merged.removeHeaderNamed(name);
+                // 与 5.1.1 一致：请求头 tab 的属性值不支持 @{p_name} 声明，原样发送。
+                merged.add(new Header(name, entry.getValue()));
+            }
+            mergedHeaderManager = merged;
         }
-        return merged;
+        return mergedHeaderManager;
     }
 
     /**
-     * 配置合并阶段(TestCompiler)会调用本方法；必须直接使用父类属性的原始
-     * HeaderManager 做 merge，避免把 getHeaderManager() 的动态合并结果固化进 sampler。
+     * 克隆体（ASyncSample 并行嵌入资源）没有普通字段，按 JMeter 属性重新解析
+     * 配置元件与参数表。与 sample(Entry) 的解析结果保持一致。
      */
-    @Override
-    public void setHeaderManager(final HeaderManager value) {
-        HeaderManager standard = super.getHeaderManager();
-        HeaderManager newValue = value;
-        if (standard != null) {
-            newValue = standard.merge(value);
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("Existing HeaderManager '{}' merged with '{}'", standard.getName(), newValue.getName());
-            }
+    private void ensureHeaderContext() {
+        if (config == null) {
+            config = HTTPUDConfigElement.getHTTPUDConfigElement(getVariableName().trim());
         }
-        setProperty(new TestElementProperty(HTTPSamplerBase.HEADER_MANAGER, newValue));
+        if (parametersValueMap == null) {
+            parametersValueMap = config.getUserDefinedParametersValueAsMap();
+        }
+        if (parametersRequiredMap == null) {
+            parametersRequiredMap = config.getUserDefinedParametersRequiredAsMap();
+        }
+        if (argumentsValueMap == null) {
+            argumentsValueMap = getHTTPUDSamplerArgumentsValueAsMap();
+        }
+        if (httpHeaderArgumentsValueMap == null) {
+            httpHeaderArgumentsValueMap = config.getHTTPHeaderArgumentsValueAsMap();
+        }
     }
 
     // 判断属性值是否存在参数 形如：@{p_name}
     // TODO 思考必传参数是否还有必要填写默认值吗？目前的想法是没有必要
     public String replacePropertyValueWithArgument(String propertyValue) throws RuntimeException {
-        Pattern rp = Pattern.compile(RegexMatch);
-        Matcher rm = rp.matcher(propertyValue);
+        Matcher rm = PARAMETER_PATTERN.matcher(propertyValue);
         while(rm.find()){
             String parameterName = rm.group(1);
             if (parametersValueMap.containsKey(parameterName)){  // 表示该参数已在HTTPUDConfigElement中自定义参数定义过
@@ -204,9 +257,7 @@ public class HTTPUDSampler extends HTTPSamplerBase {
 
     // 判断属性值中是否存在声明参数
     private boolean existParameter(String propertyValue){
-        Pattern rp = Pattern.compile(RegexMatch);
-        Matcher rm = rp.matcher(propertyValue);
-        return rm.find();
+        return PARAMETER_PATTERN.matcher(propertyValue).find();
     }
 
     public String getVariableName() {
@@ -414,6 +465,10 @@ public class HTTPUDSampler extends HTTPSamplerBase {
 
     // 客户端实现类型
     public String getImplementation() {
+        // ASyncSample 克隆体丢失普通字段，按需重新解析配置元件
+        if (config == null) {
+            ensureHeaderContext();
+        }
         String implementation;
         implementation = config.getImplementation();
         if (StringUtils.isBlank(implementation)){
@@ -445,6 +500,9 @@ public class HTTPUDSampler extends HTTPSamplerBase {
     // 从HTML文件获取所有内含的资源
     public boolean isImageParser() {
         // 存在 HTTPUDConfiguration 和 HTTP请求默认值 组件同时存在的情况，优先使用config的属性
+        if (config == null) {
+            ensureHeaderContext();
+        }
         return config.isImageParser() || super.isImageParser();
     }
 
@@ -550,6 +608,15 @@ public class HTTPUDSampler extends HTTPSamplerBase {
 
     // 保存响应为MD5哈希
     public boolean useMD5() {
+        // ASyncSample 构造函数会在 clone() 之后立刻调用本方法，此时普通字段尚未恢复
+        if (config == null) {
+            try {
+                ensureHeaderContext();
+            } catch (RuntimeException ex) {
+                LOG.warn("Cannot resolve HTTPUD configuration for useMD5, using defaults", ex);
+                return super.useMD5();
+            }
+        }
         return config.useMD5() || super.useMD5();
     }
 

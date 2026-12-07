@@ -34,6 +34,7 @@ import org.apache.jmeter.testelement.TestElement;
 import org.apache.jmeter.testelement.property.BooleanProperty;
 import org.apache.jmeter.testelement.property.JMeterProperty;
 import org.apache.jmeter.testelement.property.PropertyIterator;
+import org.apache.jmeter.testelement.property.StringProperty;
 import org.apache.jmeter.testelement.property.TestElementProperty;
 import org.apache.jmeter.util.JMeterUtils;
 import org.apache.jorphan.gui.JLabeledChoice;
@@ -110,6 +111,7 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
 
     private boolean showRawBodyPane;
     private boolean showFileUploadPane;
+    private final boolean readOnly;
 
     /**
      * Constructor which is setup to show HTTP implementation, raw body pane and
@@ -162,9 +164,12 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
         this.notConfigOnly = showSamplerFields;
         this.showRawBodyPane = showRawBodyPane;
         this.showFileUploadPane = showFileUploadPane;
+        this.readOnly = readOnly;
         init();
         if (readOnly) {
             // setReadOnly removed in JMeter 5.6
+            ReadOnlyArgumentsPanel.setReadOnly(argsPanel);
+            filesPanel.setReadOnly();
             postBodyContent.setEditable(false);
             filesPanel.setEnabled(false);
             domain.setEnabled(false);
@@ -335,11 +340,12 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
         HTTPFileArg[] newHTTPFileArgs = new HTTPFileArg[httpFileArgs.length];
         int row = 0;
         for(HTTPFileArg file : httpFileArgs){
-            HTTPFileArg newHTTPFileArg = new HTTPFileArg();
-            newHTTPFileArg.setPath(replaceArgumentByValue(file.getPath(), httpUDArgs));
-            newHTTPFileArg.setParamName(replaceArgumentByValue(file.getParamName(), httpUDArgs));
-            newHTTPFileArg.setMimeType(replaceArgumentByValue(file.getMimeType(), httpUDArgs));
-            newHTTPFileArgs[row++] = newHTTPFileArg;
+            // 用属性构造函数直接写入三个值：setPath() 会在 MIME 为空时调用 Tika
+            // 读取磁盘文件（只读预览跑在 EDT 上，会造成卡顿），这里完全绕开探测。
+            newHTTPFileArgs[row++] = new HTTPFileArg(
+                    new StringProperty("File.path", replaceArgumentByValue(file.getPath(), httpUDArgs)),
+                    new StringProperty("File.paramname", replaceArgumentByValue(file.getParamName(), httpUDArgs)),
+                    new StringProperty("File.mimetype", replaceArgumentByValue(file.getMimeType(), httpUDArgs)));
         }
         return newHTTPFileArgs;
     }
@@ -381,6 +387,7 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
         if(showFileUploadPane) {
             filesPanel.configure((HTTPUDConfigElement) el);
         }
+        applyReadOnly();
 
         domain.setText(el.getPropertyAsString(HTTPSamplerBase.DOMAIN));
 
@@ -426,8 +433,9 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
             postContentTabbedPane.setSelectedIndex(TAB_PARAMETERS, false);
         }
         if(showFileUploadPane) {
-            filesPanel.configure(el);
+            filesPanel.configure(replaceArgumentsByValue(((HTTPUDConfigElement) el).getHTTPFiles(), httpUDArgs));
         }
+        applyReadOnly();
 
         domain.setText(replaceArgumentByValue(el.getPropertyAsString(HTTPSamplerBase.DOMAIN), httpUDArgs));
 
@@ -451,6 +459,18 @@ public class UrlConfigGui extends JPanel implements ChangeListener {
             useBrowserCompatibleMultipartMode.setSelected(el.getPropertyAsBoolean(
                     HTTPSamplerBase.BROWSER_COMPATIBLE_MULTIPART, HTTPSamplerBase.BROWSER_COMPATIBLE_MULTIPART_MODE_DEFAULT));
         }
+    }
+
+    /**
+     * configure() 会触发 ArgumentsPanel.checkButtonsStatus() 重新启用按钮，
+     * 只读面板需在每次填充数据后再压一次禁用状态。
+     */
+    private void applyReadOnly() {
+        if (!readOnly) {
+            return;
+        }
+        ReadOnlyArgumentsPanel.setReadOnly(argsPanel);
+        filesPanel.setReadOnly();
     }
 
     private void init() {// called from ctor, so must not be overridable
