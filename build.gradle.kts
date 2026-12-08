@@ -167,7 +167,7 @@ releaseParams {
 //   ./gradlew packagePlugins
 //   ./gradlew deployModule -Pmodule=:src:extension:protocol-httpud   # 只部署改动模块；省略 -Pmodule 则全量
 // 新增模块只需在 settings.gradle.kts / build.gradle.kts / dist 注册即可自动生效
-// 第三方依赖自动检测：扩展模块 classpath - 原版JMeter classpath = 额外依赖
+// 第三方依赖自动检测：扩展模块 classpath 中的全部外部构件；installToJmeter 再按完整文件名挑出目标 lib/ 缺的
 // ============================================================
 val extModules: List<String> = file("src/extension").listFiles()
     ?.filter { it.isDirectory && it.resolve("build.gradle.kts").exists() }
@@ -212,9 +212,10 @@ tasks.register("listPluginDeps") {
     }
 }
 
-tasks.register<Copy>("packagePlugins") {
+// Sync 而非 Copy：依赖被 exclude 或升版后，上次产物里的旧 jar 会被清掉，不会残留在交付包里
+tasks.register<Sync>("packagePlugins") {
     group = "plugin-packaging"
-    description = "打包全部扩展JAR及第三方依赖到 plugin-package/（自动发现模块）"
+    description = "打包全部扩展JAR及第三方依赖到 plugin-package/（自动发现模块；Sync，会清掉不再产生的旧 jar）"
 
     val out = layout.projectDirectory.dir("plugin-package")
     into(out)
@@ -300,17 +301,33 @@ tasks.register("installToJmeter") {
                 }
             }
 
-            // 2. 收集目标 lib/ 中已有的 jar 基名（用于去重）
+            // 2. 收集目标 lib/ 中已有的 jar 完整文件名（用于去重）。
+            //    必须按完整文件名而不是基名：存在基名相同的不同构件，如 annotations-2.21.1(AWS SDK) 与
+            //    annotations-24.1.0(JetBrains)、xmlresolver-5.2.1 与 xmlresolver-5.2.1-data，按基名会把其中一个静默跳过。
             val existing = targetLib.listFiles()
                 ?.filter { it.name.endsWith(".jar") }
-                ?.map { baseName(it.name) }
+                ?.map { it.name }
                 ?.toSet() ?: emptySet()
+            val resolvedNames = extraPluginDeps.files.map { it.name }.toSet()
 
             // 3. 复制扩展模块的传递依赖（目标 lib/ 中没有的）
             val newDeps = extraPluginDeps.files
-                .filter { baseName(it.name) !in existing }
+                .filter { it.name !in existing }
             newDeps.forEach { jar ->
                 jar.copyTo(File(targetLib, jar.name), overwrite = true)
+
+                // 依赖升版后旧版本 jar 不会自动删除，两个版本会同时在 classpath 上（先后取决于文件名排序）。
+                // 同基名且不属于本次依赖的 jar 多为旧版本，不自动删除，只提示。
+                val sameBase = targetLib.listFiles()
+                    ?.filter {
+                        it.name.endsWith(".jar") && it.name != jar.name && it.name !in resolvedNames &&
+                            baseName(it.name) == baseName(jar.name)
+                    }
+                    ?: emptyList()
+                if (sameBase.isNotEmpty()) {
+                    logger.warn("目标 lib/ 中存在与 ${jar.name} 同基名但不在本次依赖中的 jar，若为旧版本请手工删除: " +
+                        sameBase.joinToString { it.name })
+                }
             }
 
             println("已安装 ${extModules.size} 个插件JAR + ${newDeps.size}个新增第三方依赖到: $root")

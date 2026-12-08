@@ -17,6 +17,9 @@ dependencies {
         exclude(group = "avalon-logkit")
         exclude(group = "excalibur-datasource")
         exclude(group = "log4j")
+        // charts 0.1 的 37 个类(36 个 kg.apc.charting.* + kg.apc.jmeter.gui.CustomNumberRenderer)
+        // 在 cmn-jmeter 0.6 的 jar 中全部存在且逐类反汇编一致，纯冗余
+        exclude(module = "jmeter-plugins-charts")
     }
     implementation("org.apache.commons:commons-lang3")
 }

@@ -324,11 +324,13 @@ Four convenience tasks are defined in root `build.gradle.kts`:
 | Task | Purpose |
 |------|---------|
 | `./gradlew listPluginDeps` | List all 12 plugin JARs and their 3rd-party dependencies |
-| `./gradlew packagePlugins` | Package all plugin JARs into `plugin-package/lib/ext/` (no version suffix) |
+| `./gradlew packagePlugins` | Sync all plugin JARs into `plugin-package/lib/ext/` (no version suffix) plus 3rd-party deps into `plugin-package/lib/`; jars that are no longer produced (excluded or upgraded deps) are removed on re-run |
 | `./gradlew deployModule -Pmodule=<gradle path>` | Build and deploy only the named module(s), specified by **full Gradle project path** (`:src:extension:protocol-httpud`, `:src:protocol:http`, `:src:components`); leading colon optional; omit `-Pmodule` to deploy all |
-| `./gradlew installToJmeter` | Install all plugin JARs + 3rd-party deps to every configured JMeter dir |
+| `./gradlew installToJmeter` | Install all plugin JARs + 3rd-party deps to every configured JMeter dir; missing deps are detected by **full file name** |
 
 Deployment targets come from, in priority order: `-PtargetJmeter=<path>` > `build-local.properties` (`jmeter.install.dirs`, comma/semicolon separated, **forward slashes required**) > env var `JMETER_HOME`. With none configured the task warns and skips instead of failing, so `./gradlew tasks` keeps working. Each dir is validated via `bin/jmeter(.bat)`; invalid dirs are skipped individually. Files are placed by module kind: extensions → `lib/ext/`, `:src:launcher` → `bin/ApacheJMeter.jar`, `:src:jorphan`/`:src:bshclient` → `lib/`, other stock modules (e.g. `:src:components`, `:src:protocol:http`) → `lib/ext/ApacheJMeter_<name>.jar` (version suffix stripped).
+
+Missing 3rd-party jars are detected by **full file name**, never by base name: distinct artifacts share base names (`annotations-2.21.1` from AWS SDK vs `annotations-24.1.0` from JetBrains; `xmlresolver-5.2.1` vs `xmlresolver-5.2.1-data`), so a base-name comparison silently drops one of them. `installToJmeter` never deletes jars: after a dependency upgrade the old version stays in `lib/` and the task logs a warning naming it. Delete it by hand — until then two versions of one library sit on the classpath in file-name order.
 
 All four require the standard flags:
 ```bash
@@ -352,6 +354,17 @@ These dependencies were added to `src/bom-thirdparty/build.gradle.kts` and are N
 | commons-beanutils:commons-beanutils | Include Controller (with parameters) |
 | org.apache.httpcomponents:httpasyncclient, httpcore-nio | InfluxDB Backend Listener |
 | kg.apc:jmeter-plugins-cmn-jmeter | CASUTG Thread Groups (charting/GUI) |
+
+**冗余/有害传递依赖已在源头 exclude（2026-12-08，勿恢复）**：
+
+- `org.skyscreamer:jsonassert` 的传递依赖 `com.vaadin.external.google:android-json` —— 在 `src/extension/assertions/build.gradle.kts` 排除。它与 `org.json:json`（发行版里的 `json-20231013.jar`，由同一个模块声明引入；上游 JMeter 5.6.3 本身不含任何 org.json）同为 `org.json` 包，部署到 `lib/` 后按文件名排序 android-json 靠前会**遮蔽**新版 API（`keySet`/`getBigDecimal`/`toMap` 等）。排除后 jsonassert 使用该模块显式声明的 `org.json:json`（jsonassert 自身只带一个 `JSONString` 接口，不带实现），所以那行 `implementation("org.json:json")` 不能删；实测断言正常。
+- `kg.apc:jmeter-plugins-cmn-jmeter` 的传递依赖 `kg.apc:jmeter-plugins-charts` —— 在 `src/extension/casutg/build.gradle.kts` 排除。charts 0.1 的 37 个类（36 个 `kg.apc.charting.*` + `kg/apc/jmeter/gui/CustomNumberRenderer`）在 cmn-jmeter 0.6 的 jar 中全部存在且逐类反汇编一致（其中 14 个字节相同），纯冗余。
+
+exclude 随依赖图对三条路径同时生效：`installToJmeter`/`deployModule` 不再拷贝；`packagePlugins` 和 `createDist`（根目录 `lib/`）都是 Sync 任务，重跑后旧 jar 自动清掉；只有目标安装 `lib/` 里已拷过去的旧文件需手工删除（2026-12-08 已从交付目录 apache-jmeter-5.6.3 删除）。
+
+**增删依赖或 exclude 后必须同步发行包清单**：`src/dist/src/dist/expected_release_jars.csv` 记录 `createDist` 应产出的外部 jar，`verifyReleaseDependencies` 挂在 `check` 上。SNAPSHOT 版本只打印差异，正式版本（`-Prelease`/`-Prc`）下 `./gradlew check` 会直接失败。执行 `./gradlew :src:dist:verifyReleaseDependencies -PupdateExpectedJars -PchecksumIgnore -PenableErrorprone=false`。
+
+保留标准：属于扩展模块声明的依赖闭包、且类不与其他 jar 重复的，一律保留。其余新增 jar：`JavaEWAH`（jgit 读写带 bitmap 仓库必需）、`commons-csv`（easyexcel 读 .csv 路径）、`SparseBitSet`/`curvesapi`（POI 声明）、`ehcache`（easyexcel-core 声明；jgit 5.13.2 不含任何 ehcache 引用）、netty×10（awssdk `netty-nio-client` 异步 HTTP 客户端的依赖）、`eventstream`（awssdk `auth` 的依赖）。其中 netty、eventstream、ehcache 当前代码不触发：插件只用同步 `S3Client`，没有 `S3AsyncClient`。
 
 ### API Compatibility Notes (5.1.1 → 5.6.3)
 
